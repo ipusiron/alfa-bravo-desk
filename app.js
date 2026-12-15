@@ -59,14 +59,19 @@
     if (!speech.synth) { speech.status = 'unsupported'; return; }
     const voice = Core.pickVoice(speech.synth.getVoices());
     if (voice) { speech.voice = voice; speech.kind = Core.voiceKind(voice); speech.status = 'ready'; }
-    else if (speech.status !== 'pending') speech.status = 'none';
+    else if (speech.status !== 'pending') {
+      speech.voice = null;
+      speech.kind = null;
+      speech.status = 'none';
+      if (speech.owner) stopSpeaking();
+    }
   }
   function initVoices() {
     if (!speech.synth) { speech.status = 'unsupported'; refreshSpeakButtons(); return; }
     updateVoice();
     const settle = () => { updateVoice(); if (speech.status === 'pending') speech.status = 'none'; refreshSpeakButtons(); };
     if (typeof speech.synth.addEventListener === 'function') {
-      speech.synth.addEventListener('voiceschanged', () => { updateVoice(); if (speech.voice) speech.status = 'ready'; refreshSpeakButtons(); });
+      speech.synth.addEventListener('voiceschanged', () => { updateVoice(); refreshSpeakButtons(); });
     }
     // 声の一覧が届かない端末もあるので、少し待ってから「声がない」と決める
     if (speech.status === 'pending') window.setTimeout(settle, 1500);
@@ -194,7 +199,7 @@
   // ===== タブ =====
   function selectTab(name, focus) {
     if (!TABS.includes(name)) name = 'spell';
-    if (state.tab !== name) stopSpeaking();
+    if (state.tab !== name) { stopSpeaking(); resetCopy(); }
     state.tab = name;
     for (const tab of TABS) {
       const button = $('tab-' + tab);
@@ -274,7 +279,7 @@
   const spellInput = $('spell-input');
   const updateSpellInput = bindLimited(spellInput, Core.MAX_SPELL, 'spell-over', 'spell-counter', () => computeSpell());
   function computeSpell() {
-    $('spell-copy-status').textContent = '';
+    resetCopy();
     state.spellItems = Core.spell(spellInput.value, { caseMode: state.caseMode, digitMode: state.digitMode, letterSpelling: state.letterSpelling });
     renderSpell();
   }
@@ -378,9 +383,23 @@
   $('spell-stop').addEventListener('click', () => stopSpeaking());
 
   // ===== コピー =====
-  function copyText(text, sourceEl, statusEl) {
-    const done = (ok) => { statusEl.textContent = t(ok ? 'copied' : 'copyFailed'); };
-    const fallback = () => {
+  let copyRevision = 0;
+  function resetCopy() {
+    copyRevision++;
+    $('spell-copy-status').textContent = '';
+    $('find-copy-status').textContent = '';
+  }
+  async function copyText(text, sourceEl, statusEl) {
+    resetCopy();
+    const revision = copyRevision;
+    const current = () => revision === copyRevision && text === sourceEl.textContent;
+    const done = (ok) => { if (current()) statusEl.textContent = t(ok ? 'copied' : 'copyFailed'); };
+    try {
+      await navigator.clipboard.writeText(text);
+      done(true);
+    } catch (_) {
+      // 古い要求で、書き換え後の文字を選択したりコピーしたりしない。
+      if (!current()) return;
       try {
         const range = document.createRange();
         range.selectNodeContents(sourceEl);
@@ -389,10 +408,7 @@
         sel.addRange(range);
         done(document.execCommand('copy'));
       } catch (_) { done(false); }
-    };
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      navigator.clipboard.writeText(text).then(() => done(true), fallback);
-    } else fallback();
+    }
   }
   $('spell-copy').addEventListener('click', () => copyText(Core.copyLine(state.spellItems), $('spell-copy-text'), $('spell-copy-status')));
 
@@ -437,7 +453,7 @@
     });
   }
   function computeFind() {
-    $('find-copy-status').textContent = '';
+    resetCopy();
     state.findResult = Core.find(findInput.value, { digits: state.findDigits, mode: state.findMode });
     renderFind();
   }
@@ -581,7 +597,7 @@
       if (!$(id).hidden) $(id).textContent = t('overLimit', { max: Core.formatNumber(id === 'spell-over' ? Core.MAX_SPELL : Core.MAX_FIND) });
     }
   }
-  I18n.onChange(() => { stopSpeaking(); renderAll(); });
+  I18n.onChange(() => { stopSpeaking(); resetCopy(); renderAll(); });
 
   // ===== 開始 =====
   I18n.init(document);
@@ -591,5 +607,5 @@
   selectTab(tabFromHash());
   initVoices();
   // 読み上げ中にページを離れたら止める
-  window.addEventListener('pagehide', () => { if (speech.synth) speech.synth.cancel(); });
+  window.addEventListener('pagehide', () => { resetCopy(); stopSpeaking(); });
 }());

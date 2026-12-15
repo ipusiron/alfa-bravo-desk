@@ -98,3 +98,38 @@ test('明暗の初期化：保存した値か端末の設定で、描画の前�
   assert.doesNotMatch(src, /setItem/, '初回は保存しない');
   assert.ok(html.indexOf('href="style.css"') < html.indexOf('src="theme-init.js"'));
 });
+
+test('編集後や再コピー後に古い失敗が返っても、現在の文字列を選択しない', async () => {
+  const source = read('app.js');
+  const block = source.slice(source.indexOf('let copyRevision'), source.indexOf("$('spell-copy').addEventListener"));
+  const pending = [], status = {}, text = { textContent: 'ABC' };
+  let selections = 0;
+  const api = require('node:vm').runInNewContext(block + '\n({ copyText, resetCopy })', {
+    navigator: { clipboard: { writeText: () => new Promise((ok, fail) => pending.push({ ok, fail })) } },
+    document: { createRange() { selections++; throw new Error(); } },
+    $: () => status, t: key => key
+  });
+  const older = api.copyText('ABC', text, status);
+  const newer = api.copyText('ABC', text, status);
+  pending[1].ok(); await newer;
+  pending[0].fail(); await older;
+  assert.equal(status.textContent, 'copied');
+  const edited = api.copyText('ABC', text, status);
+  text.textContent = 'DEF';
+  api.resetCopy();
+  pending[2].fail(); await edited;
+  assert.equal(status.textContent, '');
+  assert.equal(selections, 0);
+});
+
+test('読み上げ中に音声一覧が空になったら、使用中の声を解除して止める', () => {
+  const source = read('app.js');
+  const block = source.slice(source.indexOf('function updateVoice()'), source.indexOf('function initVoices()'));
+  const speech = { synth: { getVoices: () => [] }, voice: {}, kind: 'en', owner: {}, status: 'ready' };
+  let stops = 0;
+  require('node:vm').runInNewContext(block + '\nupdateVoice();', { speech, Core: { pickVoice: () => null }, stopSpeaking: () => stops++ });
+  assert.equal(stops, 1);
+  assert.equal(speech.status, 'none');
+  assert.equal(speech.voice, null);
+  assert.equal(speech.kind, null);
+});
